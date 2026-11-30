@@ -21,6 +21,10 @@ export MESASDK_ROOT="$HOME/Tools/research/codes/mesa/mesasdk-26.6.1"
 export CACTUS_DIR="$HOME/Tools/research/codes/einsteintoolkit/Cactus"
 export SPECTRE_HOME="$HOME/Tools/research/codes/spectre"
 export CHARM_ROOT="$HOME/Tools/research/codes/charm/multicore-linux-x86_64-gcc"
+export AMREX_HOME="$HOME/Tools/research/codes/amrex-astro/amrex"
+export MICROPHYSICS_HOME="$HOME/Tools/research/codes/amrex-astro/Microphysics"
+export CASTRO_HOME="$HOME/Tools/research/codes/amrex-astro/Castro"
+export MAESTROEX_HOME="$HOME/Tools/research/codes/amrex-astro/MAESTROeX"
 
 export JULIA_NUM_THREADS=$(lscpu -b -p=Core,Socket | grep -v '^#' | sort -u | wc -l)
 
