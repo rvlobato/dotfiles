@@ -26,8 +26,8 @@ alias vdir='vdir --color=auto'
 alias npmin='npm i -g $(cat $HOME/.config/pkgnpm.txt)'
 alias npmup='npm update -g'
 alias npmshow='npm -g list --depth=0'
-alias carin='cargo install $(cat $HOME/.config/pkgrust.txt)'
-alias carup='cargo install-update -a'
+alias carin='cargo install --locked $(cat $HOME/.config/pkgrust.txt)'
+alias carup='cargo install-update -a --locked'
 alias julin='julia -t auto $HOME/.config/packages.jl'
 
 ## git
