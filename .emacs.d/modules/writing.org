@@ -29,13 +29,75 @@
     :commands speed-type-text)
 
   (my/use-package flymake-languagetool
-  :hook (((text-mode LaTeX-mode org-mode markdown-mode) . flymake-languagetool-load)
-         ((text-mode LaTeX-mode org-mode markdown-mode) . flymake-mode))
-         :init
-  (setq flymake-languagetool-server-jar nil
-        flymake-languagetool-url "http://localhost:8081")
-  :config
-  (put 'flymake-languagetool--checker 'flymake-always-safe t))
+    :hook (((text-mode LaTeX-mode org-mode markdown-mode) . flymake-mode)
+           ((text-mode LaTeX-mode org-mode markdown-mode) . flymake-languagetool-load))
+    :init
+    (setq flymake-languagetool-server-jar nil
+          flymake-languagetool-url "http://localhost:8081")
+    :config
+    (put 'flymake-languagetool--checker 'flymake-always-safe t)
+    (dolist (rule '("MORFOLOGIK_RULE_PT_BR" "MORFOLOGIK_RULE_PT_PT"))
+      (add-to-list 'flymake-languagetool-spelling-rules rule))
+    (when-let* ((entry (assq 'message-mode flymake-languagetool-ignore-faces-alist)))
+      (dolist (face '(message-header-name
+                      message-separator
+                      message-header-newsgroups
+                      message-header-xheader))
+        (unless (memq face (cdr entry))
+          (setcdr entry (cons face (cdr entry)))))))
+
+  (defun my/jinx-lang->languagetool (langs)
+    "Convert `jinx-languages' string LANGS to a LanguageTool language code.
+If multiple languages are active, return \"auto\"."
+    (let ((codes (split-string (or langs "") nil t)))
+      (cond
+       ((null codes) "auto")
+       ((> (length codes) 1) "auto")
+       (t
+        (let* ((base (replace-regexp-in-string "-.*\\'" "" (car codes)))
+               (code (string-replace "_" "-" base)))
+          (pcase code
+            ("fr-FR" "fr")
+            ("it-IT" "it")
+            ((and (pred (string-prefix-p "es-"))
+                  (guard (not (string= code "es-AR"))))
+             "es")
+            (_ code)))))))
+
+  (defun my/jinx-sync-languagetool (&optional langs global)
+    "Sync `flymake-languagetool-language' from `jinx-languages'.
+When GLOBAL is non-nil, update the default language and recheck
+buffers without a local `jinx-languages' override."
+    (let ((lt-lang (my/jinx-lang->languagetool jinx-languages)))
+      (if global
+          (progn
+            (kill-local-variable 'flymake-languagetool-language)
+            (setq-default flymake-languagetool-language lt-lang)
+            (dolist (buf (buffer-list))
+              (with-current-buffer buf
+                (when (and (not (local-variable-p 'jinx-languages))
+                           (bound-and-true-p flymake-mode)
+                           (memq #'flymake-languagetool--checker
+                                 (bound-and-true-p flymake-diagnostic-functions)))
+                  (kill-local-variable 'flymake-languagetool-language)
+                  (flymake-start)))))
+        (let ((changed (not (equal (bound-and-true-p flymake-languagetool-language)
+                                   lt-lang))))
+          (setq-local flymake-languagetool-language lt-lang)
+          (when (and (or changed langs)
+                     (bound-and-true-p flymake-mode)
+                     (memq #'flymake-languagetool--checker
+                           (bound-and-true-p flymake-diagnostic-functions)))
+            (flymake-start))))))
+
+  (defun my/jinx-mode-sync-languagetool ()
+    "Sync `flymake-languagetool-language' when `jinx-mode' is enabled."
+    (when (bound-and-true-p jinx-mode)
+      (my/jinx-sync-languagetool)))
+
+  (with-eval-after-load 'jinx
+    (add-hook 'jinx-mode-hook #'my/jinx-mode-sync-languagetool)
+    (advice-add 'jinx-languages :after #'my/jinx-sync-languagetool))
 
   (my/use-package markdown-mode
     :mode ("README\\.md\\'" . gfm-mode)
