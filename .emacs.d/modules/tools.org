@@ -10,6 +10,11 @@
     ("proton/INBOX" . "~/.mail/proton/Spam"))
   "Alist of (SOURCE-QUERY . DEST-MAILDIR) for spam relocation.")
 
+(defvar my/notmuch-bogofilter-folders
+  '("cbpf/INBOX")
+  "INBOX folders filtered and trained with bogofilter.
+Gmail and Proton rely on their server-side spam filters.")
+
 (defun my/notmuch--root ()
   "Root of the notmuch mail store."
   (car (process-lines "notmuch" "config" "get" "database.path")))
@@ -35,18 +40,22 @@ copies in other folders, so filter by path."
 
 (defun my/notmuch-move-spam ()
   "Move messages tagged spam out of each INBOX into the account Spam folder.
-Each message is trained once as spam in bogofilter and tagged bogo-spam,
-so `my/notmuch-mark-ham' can undo the training."
+Manually marked messages in `my/notmuch-bogofilter-folders' (not
+auto-tagged with bogo-auto) are trained once as spam in bogofilter and
+tagged bogo-spam, so `my/notmuch-mark-ham' can undo the training."
   (interactive)
   (let ((root (my/notmuch--root)))
     (dolist (pair my/notmuch-spam-folders)
       (let ((src (expand-file-name (car pair) root))
-            (dest (expand-file-name (cdr pair))))
+            (dest (expand-file-name (cdr pair)))
+            (use-bogo (member (car pair) my/notmuch-bogofilter-folders)))
         (dolist (id (process-lines "notmuch" "search" "--exclude=false" "--output=messages"
                                    (format "tag:spam and folder:\"%s\"" (car pair))))
           (let ((files (my/notmuch--files-under id src)))
             (when files
-              (unless (my/notmuch--tagged-p id "bogo-spam")
+              (when (and use-bogo
+                         (not (my/notmuch--tagged-p id "bogo-spam"))
+                         (not (my/notmuch--tagged-p id "bogo-auto")))
                 (call-process "bogofilter" (car files) nil nil "-s")
                 (call-process "notmuch" nil nil nil "tag" "+bogo-spam" "--" id))
               (make-directory (expand-file-name "cur" dest) t)
@@ -109,10 +118,11 @@ so `my/notmuch-mark-ham' can undo the training."
 (defun my/notmuch-mark-ham ()
   "Correct a false positive.
 For each spam-tagged message in the current message (show and tree
-mode) or thread (search mode): train bogofilter as ham (undoing the spam training
-when the message carries bogo-spam), restore the inbox and unread tags,
-and move it from the Spam folder back to the account INBOX.
-Then offer to add each sender that is not yet whitelisted to the
+mode) or thread (search mode): for CBPF messages, train bogofilter as
+ham (undoing spam training when tagged bogo-spam); for other accounts,
+only undo any legacy bogo-spam training without adding them to ham.
+Restore the inbox and unread tags, move from the Spam folder back to the
+account INBOX, and offer to add non-whitelisted CBPF senders to the
 post-new sender whitelist."
   (interactive)
   (let* ((query (cond ((derived-mode-p 'notmuch-show-mode)
@@ -123,19 +133,30 @@ post-new sender whitelist."
          (root (my/notmuch--root))
          (ids (process-lines "notmuch" "search" "--exclude=false" "--output=messages"
                              (format "(%s) and tag:spam" query)))
+         (cbpf-ids nil)
+         (trained 0)
          (moved nil))
     (if (null ids)
         (message "No spam-tagged message here.")
       (dolist (id ids)
-        (let ((file (seq-find #'file-exists-p
-                              (process-lines "notmuch" "search" "--exclude=false" "--output=files" id))))
+        (let* ((cbpf-p (my/notmuch--tagged-p id "cbpf"))
+               (bogo-spam-p (my/notmuch--tagged-p id "bogo-spam"))
+               (file (seq-find #'file-exists-p
+                               (process-lines "notmuch" "search" "--exclude=false" "--output=files" id))))
+          (when cbpf-p
+            (push id cbpf-ids))
           (when file
-            (call-process "bogofilter" file nil nil
-                          (if (my/notmuch--tagged-p id "bogo-spam") "-Sn" "-n"))))
+            (cond
+             (cbpf-p
+              (call-process "bogofilter" file nil nil
+                            (if bogo-spam-p "-Sn" "-n"))
+              (setq trained (1+ trained)))
+             (bogo-spam-p
+              (call-process "bogofilter" file nil nil "-S")))))
         ;; Tag first: with synchronize_flags notmuch renames the files
         ;; (drops the S flag), so query the paths afterwards.
         (call-process "notmuch" nil nil nil "tag"
-                      "-spam" "-bogo-spam" "+inbox" "+unread" "--" id)
+                      "-spam" "-bogo-spam" "-bogo-auto" "+inbox" "+unread" "--" id)
         (dolist (pair my/notmuch-spam-folders)
           (let ((inbox (expand-file-name (car pair) root)))
             (dolist (f (my/notmuch--files-under id (cdr pair)))
@@ -148,9 +169,14 @@ post-new sender whitelist."
       (when moved
         (call-process "notmuch" nil nil nil "new" "--no-hooks"))
       (my/notmuch--refresh-buffers)
-      (let ((added (my/notmuch--offer-whitelist ids)))
-        (message "Trained %d message(s) as ham%s%s."
-                 (length ids) (if moved " and moved them to INBOX" "")
+      (let ((added (and cbpf-ids
+                        (my/notmuch--offer-whitelist (nreverse cbpf-ids)))))
+        (message "%s%s%s."
+                 (if (> trained 0)
+                     (format "Marked %d message(s) as not spam (trained %d CBPF as ham)"
+                             (length ids) trained)
+                   (format "Marked %d message(s) as not spam" (length ids)))
+                 (if moved " and moved them to INBOX" "")
                  (if added
                      (format "; whitelisted %s" (string-join added ", "))
                    ""))))))
@@ -284,11 +310,12 @@ notmuch tag +inbox -- tag:new and path:/.*\/INBOX/
 notmuch tag +sent -inbox -unread -- tag:new and path:/.*Sent.*/
 notmuch tag +draft -- tag:new and path:/.*Drafts.*/
 
-# 3. BOGOFILTER: Scan incoming INBOX messages
+# 3. BOGOFILTER: Scan incoming CBPF INBOX messages only
+# (Gmail and Proton have their own server-side spam filters.)
 # Senders in the whitelist file (one address or domain per line, # for
 # comments) skip the scan, so they never land in spam.
 whitelist="$(dirname "$0")/whitelist"
-scan="tag:new and tag:inbox"
+scan="tag:new and tag:inbox and folder:cbpf/INBOX"
 if [ -f "$whitelist" ]; then
     wl=""
     while IFS= read -r addr || [ -n "$addr" ]; do
@@ -303,7 +330,7 @@ notmuch search --output=messages "$scan" | while IFS= read -r id; do
     file=$(notmuch search --exclude=false --output=files -- "$id" | head -n 1)
     [ -f "$file" ] || continue
     if bogofilter < "$file"; then
-        notmuch tag +spam -inbox -unread -- "$id"
+        notmuch tag +spam +bogo-auto -inbox -unread -- "$id"
     fi
 done
 
