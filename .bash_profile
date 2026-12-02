@@ -25,6 +25,7 @@ export AMREX_HOME="$HOME/Tools/research/codes/amrex-astro/amrex"
 export MICROPHYSICS_HOME="$HOME/Tools/research/codes/amrex-astro/Microphysics"
 export CASTRO_HOME="$HOME/Tools/research/codes/amrex-astro/Castro"
 export MAESTROEX_HOME="$HOME/Tools/research/codes/amrex-astro/MAESTROeX"
+export CORSIKA_DIR="$HOME/Tools/research/codes/corsika/corsika"
 
 export JULIA_NUM_THREADS=$(lscpu -b -p=Core,Socket | grep -v '^#' | sort -u | wc -l)
 
