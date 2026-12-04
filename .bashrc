@@ -32,6 +32,14 @@ else
 fi
 unset _gcr_sock
 
+# Attach SSH, shpool, and non-interactive shells to the systemd user D-Bus bus
+if [[ -z "${XDG_RUNTIME_DIR:-}" && -d "/run/user/${UID}" ]]; then
+    export XDG_RUNTIME_DIR="/run/user/${UID}"
+fi
+if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" && -S "${XDG_RUNTIME_DIR:-}/bus" ]]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+fi
+
 # Test for an interactive shell.  There is no need to set anything
 # past this point for scp and rcp, and it's important to refrain from
 # outputting anything in those cases.
@@ -43,6 +51,21 @@ fi
 # Put your fun stuff here.
 # Let gpg-agent's pinentry prompt on this terminal (needed over SSH).
 export GPG_TTY=$(tty)
+
+# Unlock the default login keyring once per boot/linger for remote interactive shells
+if [[ ( -n "${SSH_CONNECTION:-}" || -n "${SHPOOL_SESSION_NAME:-}" ) && -t 0 && -S "${XDG_RUNTIME_DIR:-}/bus" ]]; then
+    dbus-update-activation-environment --systemd DBUS_SESSION_BUS_ADDRESS >/dev/null 2>&1
+    if busctl --user get-property org.freedesktop.secrets \
+        /org/freedesktop/secrets/aliases/default \
+        org.freedesktop.Secret.Collection Locked 2>/dev/null | grep -q 'b true'; then
+        IFS= read -rsp "Unlock login keyring for $(hostname -s): " _kr_pw
+        echo
+        if [[ -n "${_kr_pw}" ]]; then
+            printf '%s' "${_kr_pw}" | gnome-keyring-daemon --unlock >/dev/null
+        fi
+        unset _kr_pw
+    fi
+fi
 
 # Enable checkwinsize so that bash will check the terminal size when
 shopt -s checkwinsize
