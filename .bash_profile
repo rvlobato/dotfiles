@@ -26,6 +26,11 @@ export MICROPHYSICS_HOME="$HOME/Tools/research/codes/amrex-astro/Microphysics"
 export CASTRO_HOME="$HOME/Tools/research/codes/amrex-astro/Castro"
 export MAESTROEX_HOME="$HOME/Tools/research/codes/amrex-astro/MAESTROeX"
 export CORSIKA_DIR="$HOME/Tools/research/codes/corsika/corsika"
+export SMASH_DIR="$HOME/Tools/research/codes/smash/smash-install/smash-3.4.2"
+export GIBUU_DIR="$HOME/Tools/research/codes/gibuu/release"
+export URQMD_DIR="$HOME/Tools/research/codes/urqmd/urqmd-4.0"
+export JAM2_DIR="$HOME/Tools/research/codes/jam2/jam2-install"
+export CLASS_DIR="$HOME/Tools/research/codes/class/class_public"
 
 export JULIA_NUM_THREADS=$(lscpu -b -p=Core,Socket | grep -v '^#' | sort -u | wc -l)
 
