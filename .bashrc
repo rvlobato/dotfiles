@@ -9,28 +9,29 @@
 # SSH agent.
 # Local graphical session: use gcr-ssh-agent (gnome-keyring). Its passphrases
 # are stored in the login keyring, which GDM unlocks at login, so no prompt.
-# Remote (SSH) login: use the forwarded agent if there is one, else keychain.
+# Remote (SSH) or VT login: use the forwarded agent if there is one, else the
+# systemd user ssh-agent.service socket (keys are added on first use via
+# AddKeysToAgent yes in ~/.ssh/config).
 # The gcr socket is socket-activated by systemd and exists even with no
 # graphical login (e.g. after a remote reboot), but gcr can only ask for a
 # passphrase through a GUI prompter, so it must not be used over SSH.
 _gcr_sock="${XDG_RUNTIME_DIR}/gcr/ssh"
+_ssh_sock="${XDG_RUNTIME_DIR}/ssh-agent.socket"
 if [[ -n $SHPOOL_SESSION_NAME ]]; then
     :   # inside shpool: SSH_AUTH_SOCK is shpool's link to the attaching client's
         # agent; the link is created only after shell startup, so no -S test here
 elif [[ -n $SSH_CONNECTION && -S $SSH_AUTH_SOCK && $SSH_AUTH_SOCK != "$_gcr_sock" ]]; then
-    :   # forwarded agent (ssh -A) or keychain agent inherited from parent shell
+    :   # forwarded agent (ssh -A) or systemd ssh-agent inherited from parent shell
 # Graphical login: niri-session (and GDM) run a login shell *before* the
 # compositor sets WAYLAND_DISPLAY, so also accept XDG_SESSION_TYPE. Without
-# this, keychain starts an empty ssh-agent and systemctl import-environment
-# pushes it to every app (Emacs/agent-shell), hiding gcr's keys.
+# this, SSH_AUTH_SOCK would point to ssh-agent.service and systemctl
+# import-environment would push it to every app (Emacs/agent-shell), hiding gcr's keys.
 elif [[ -z $SSH_CONNECTION && -S $_gcr_sock && ( -n ${WAYLAND_DISPLAY}${DISPLAY} || $XDG_SESSION_TYPE == wayland || $XDG_SESSION_TYPE == x11 ) ]]; then
     export SSH_AUTH_SOCK="$_gcr_sock"
-elif [[ $- == *i* ]]; then
-    eval "$(keychain --eval --quiet id_rsa)"
-else
-    eval "$(keychain --eval --quiet --noask)"
+elif [[ -S $_ssh_sock ]]; then
+    export SSH_AUTH_SOCK="$_ssh_sock"
 fi
-unset _gcr_sock
+unset _gcr_sock _ssh_sock
 
 # Test for an interactive shell.  There is no need to set anything
 # past this point for scp and rcp, and it's important to refrain from
