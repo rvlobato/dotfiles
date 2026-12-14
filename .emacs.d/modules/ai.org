@@ -96,8 +96,9 @@ here.  The agent process inherits the Emacs environment so that it finds
         (agent-shell-openai-make-authentication :login t))
   (setq agent-shell-anthropic-claude-environment
         (agent-shell-make-environment-variables :inherit-env t))
+  ;; Use the CLI on the agent host's PATH so ACP sees the same models.
   (setq agent-shell-openai-codex-environment
-        (agent-shell-make-environment-variables :inherit-env t))
+        (agent-shell-make-environment-variables "CODEX_PATH" "codex" :inherit-env t))
   (setq agent-shell-antigravity-authentication
         (agent-shell-antigravity-make-authentication :login t))
   (setq agent-shell-antigravity-environment
