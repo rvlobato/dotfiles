@@ -28,9 +28,101 @@
   (my/use-package speed-type
     :commands speed-type-text)
 
+  (defvar my/languagetool-max-buffer-size 50000
+    "Maximum buffer size in characters for automatic LanguageTool checking.")
+
+  (defvar my/languagetool-reachable-cache-ttl 60
+    "Seconds to cache a successful LanguageTool server reachability check.")
+
+  (defvar my/languagetool-unreachable-cache-ttl 10
+    "Seconds to cache a failed LanguageTool server reachability check.")
+
+  (defvar my/languagetool-reachable-timeout 0.5
+    "Timeout in seconds for synchronous LanguageTool reachability checks.")
+
+  (defvar my/languagetool--reachable-cache nil
+    "Cons cell (TIMESTAMP . REACHABLE) for the last reachability probe.")
+
+  (defvar-local my/languagetool--recheck-pending nil
+    "Non-nil when a LanguageTool check was deferred while one was active.")
+
+  (defun my/flymake-languagetool-setup ()
+    "Enable Flymake with LanguageTool in prose buffers within the size limit."
+    (setq-local flymake-no-changes-timeout 3.0)
+    (when (or (null my/languagetool-max-buffer-size)
+              (<= (buffer-size) my/languagetool-max-buffer-size))
+      (flymake-languagetool-load)
+      (unless (bound-and-true-p flymake-mode)
+        (flymake-mode 1))))
+
+  (defun my/flymake-languagetool--reachable-p ()
+    "Check LanguageTool reachability without hanging or sending POST data."
+    (or flymake-languagetool--local
+        (let* ((now (float-time))
+               (cached my/languagetool--reachable-cache)
+               (ttl (if (cdr cached)
+                        my/languagetool-reachable-cache-ttl
+                      my/languagetool-unreachable-cache-ttl)))
+          (if (and cached (< (- now (car cached)) ttl))
+              (cdr cached)
+            (let* ((url-request-method "GET")
+                   (url-request-data nil)
+                   (url-request-extra-headers nil)
+                   (url (concat (or flymake-languagetool-url
+                                    (format "http://localhost:%s"
+                                            flymake-languagetool-server-port))
+                                "/v2/languages"))
+                   (res (condition-case nil
+                            (url-retrieve-synchronously
+                             url t t my/languagetool-reachable-timeout)
+                          (error nil))))
+              (when (buffer-live-p res)
+                (kill-buffer res)
+                (setq res t))
+              (let ((ok (and res t)))
+                (setq my/languagetool--reachable-cache (cons now ok))
+                ok))))))
+
+  (defun my/flymake-languagetool--checker-guard (orig-fn report-fn &rest args)
+    "Skip LanguageTool checking when the buffer exceeds the configured limit."
+    (if (and my/languagetool-max-buffer-size
+             (> (buffer-size) my/languagetool-max-buffer-size))
+        (funcall report-fn nil)
+      (apply orig-fn report-fn args)))
+
+  (defun my/flymake-languagetool--skip-if-busy (orig-fn report-fn text)
+    "Defer overlapping LanguageTool checks until the active request finishes."
+    (if (and flymake-languagetool--proc-buf
+             (buffer-live-p flymake-languagetool--proc-buf)
+             (process-live-p (get-buffer-process flymake-languagetool--proc-buf)))
+        (setq my/languagetool--recheck-pending t)
+      (setq my/languagetool--recheck-pending nil)
+      (funcall orig-fn report-fn text)))
+
+  (defun my/flymake-languagetool--after-finished (status source-buffer _report-fn)
+    "Invalidate reachability cache on error and run any deferred check."
+    (when-let* ((err (plist-get status :error)))
+      (unless (and (stringp (nth 2 err))
+                   (equal "deleted" (string-trim (nth 2 err))))
+        (setq my/languagetool--reachable-cache nil)))
+    (when (and (buffer-live-p source-buffer)
+               (buffer-local-value 'my/languagetool--recheck-pending source-buffer))
+      (with-current-buffer source-buffer
+        (setq my/languagetool--recheck-pending nil)
+        (when (and (bound-and-true-p flymake-mode)
+                   (memq #'flymake-languagetool--checker
+                         (bound-and-true-p flymake-diagnostic-functions)))
+          (let ((buf source-buffer))
+            (run-with-timer
+             0 nil
+             (lambda ()
+               (when (buffer-live-p buf)
+                 (with-current-buffer buf
+                   (when (bound-and-true-p flymake-mode)
+                     (flymake-start)))))))))))
+
   (my/use-package flymake-languagetool
-    :hook (((text-mode LaTeX-mode org-mode markdown-mode) . flymake-mode)
-           ((text-mode LaTeX-mode org-mode markdown-mode) . flymake-languagetool-load))
+    :defer t
     :init
     (setq flymake-languagetool-server-jar nil
           flymake-languagetool-url "http://localhost:8081")
@@ -44,7 +136,18 @@
                       message-header-newsgroups
                       message-header-xheader))
         (unless (memq face (cdr entry))
-          (setcdr entry (cons face (cdr entry)))))))
+          (setcdr entry (cons face (cdr entry))))))
+    (advice-add 'flymake-languagetool--reachable-p :override
+                #'my/flymake-languagetool--reachable-p)
+    (advice-add 'flymake-languagetool--checker :around
+                #'my/flymake-languagetool--checker-guard)
+    (advice-add 'flymake-languagetool--check :around
+                #'my/flymake-languagetool--skip-if-busy)
+    (advice-add 'flymake-languagetool--handle-finished :after
+                #'my/flymake-languagetool--after-finished))
+
+  (dolist (hook '(text-mode-hook LaTeX-mode-hook org-mode-hook markdown-mode-hook))
+    (add-hook hook #'my/flymake-languagetool-setup))
 
   (defun my/jinx-lang->languagetool (langs)
     "Convert `jinx-languages' string LANGS to a LanguageTool language code.
@@ -81,8 +184,10 @@ buffers without a local `jinx-languages' override."
                                  (bound-and-true-p flymake-diagnostic-functions)))
                   (kill-local-variable 'flymake-languagetool-language)
                   (flymake-start)))))
-        (let ((changed (not (equal (bound-and-true-p flymake-languagetool-language)
-                                   lt-lang))))
+        (let* ((current (if (boundp 'flymake-languagetool-language)
+                            flymake-languagetool-language
+                          "en-US"))
+               (changed (not (equal current lt-lang))))
           (setq-local flymake-languagetool-language lt-lang)
           (when (and (or changed langs)
                      (bound-and-true-p flymake-mode)
@@ -115,8 +220,7 @@ buffers without a local `jinx-languages' override."
                          (string-match-p "/tmp/evo\\|COMMIT_EDITMSG" (buffer-file-name)))
                 (setq-local fill-column 72)
                 (turn-on-auto-fill)
-                (flymake-mode 1)
-                (flymake-languagetool-load)
+                (my/flymake-languagetool-setup)
                 (jinx-mode 1))))
 #+END_SRC
 

@@ -1,0 +1,11 @@
+[Unit]
+Description=LanguageTool HTTP server
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/java -Xmx2g -cp %h/Tools/languagetool/languagetool-server.jar org.languagetool.server.HTTPServer --config %h/.config/languagetool/server.properties --port 8081 --allow-origin
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
