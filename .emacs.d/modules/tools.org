@@ -56,8 +56,10 @@ tagged bogo-spam, so `my/notmuch-mark-ham' can undo the training."
               (when (and use-bogo
                          (not (my/notmuch--tagged-p id "bogo-spam"))
                          (not (my/notmuch--tagged-p id "bogo-auto")))
-                (call-process "bogofilter" (car files) nil nil "-s")
-                (call-process "notmuch" nil nil nil "tag" "+bogo-spam" "--" id))
+                (call-process "bogofilter" (car files) nil nil
+                              (if (my/notmuch--tagged-p id "bogo-ham") "-Ns" "-s"))
+                (call-process "notmuch" nil nil nil "tag" "+bogo-spam" "-bogo-ham" "--" id))
+              (call-process "notmuch" nil nil nil "tag" "+in-spam" "--" id)
               (make-directory (expand-file-name "cur" dest) t)
               (dolist (f files)
                 (rename-file f (expand-file-name
@@ -141,6 +143,7 @@ post-new sender whitelist."
       (dolist (id ids)
         (let* ((cbpf-p (my/notmuch--tagged-p id "cbpf"))
                (bogo-spam-p (my/notmuch--tagged-p id "bogo-spam"))
+               (bogo-ham-p (my/notmuch--tagged-p id "bogo-ham"))
                (file (seq-find #'file-exists-p
                                (process-lines "notmuch" "search" "--exclude=false" "--output=files" id))))
           (when cbpf-p
@@ -148,15 +151,17 @@ post-new sender whitelist."
           (when file
             (cond
              (cbpf-p
-              (call-process "bogofilter" file nil nil
-                            (if bogo-spam-p "-Sn" "-n"))
-              (setq trained (1+ trained)))
+              (when (or bogo-spam-p (not bogo-ham-p))
+                (call-process "bogofilter" file nil nil
+                              (if bogo-spam-p "-Sn" "-n"))
+                (setq trained (1+ trained))))
              (bogo-spam-p
-              (call-process "bogofilter" file nil nil "-S")))))
-        ;; Tag first: with synchronize_flags notmuch renames the files
-        ;; (drops the S flag), so query the paths afterwards.
-        (call-process "notmuch" nil nil nil "tag"
-                      "-spam" "-bogo-spam" "-bogo-auto" "+inbox" "+unread" "--" id)
+              (call-process "bogofilter" file nil nil "-S"))))
+          ;; Tag first: with synchronize_flags notmuch renames the files
+          ;; (drops the S flag), so query the paths afterwards.
+          (apply #'call-process "notmuch" nil nil nil "tag"
+                 "-spam" "-in-spam" "-bogo-spam" "-bogo-auto" "+inbox" "+unread"
+                 (append (when cbpf-p '("+bogo-ham")) (list "--" id))))
         (dolist (pair my/notmuch-spam-folders)
           (let ((inbox (expand-file-name (car pair) root)))
             (dolist (f (my/notmuch--files-under id (cdr pair)))
@@ -298,6 +303,17 @@ post-new sender whitelist."
 (with-eval-after-load 'notmuch-tag
   (advice-add 'notmuch-tag-jump :around #'my/notmuch--tag-jump-note-reverse)
   (advice-add 'notmuch-jump :filter-args #'my/notmuch--reverse-spam-to-ham))
+
+;; `org-babel-load-file' only tangles emacs-lisp blocks, so keep the
+;; non-Elisp notmuch hook files (`post-new' and `whitelist') in sync
+;; whenever `tools.org' is updated (e.g. after `dotfiles pull').
+(let ((src (expand-file-name "modules/tools.org" user-emacs-directory))
+      (hook (expand-file-name "~/.mail/.notmuch/hooks/post-new")))
+  (when (and (file-exists-p src)
+             (file-directory-p (file-name-directory hook))
+             (file-newer-than-file-p src hook))
+    (require 'ob-tangle)
+    (org-babel-tangle-file src nil "\\`\\(?:sh\\|text\\)\\'")))
 #+end_src
 
 * Tags
@@ -334,12 +350,50 @@ notmuch search --output=messages "$scan" | while IFS= read -r id; do
     fi
 done
 
-# 4. Spam moved to Junk/Spam on another machine: once no copy is left in
-# an INBOX, drop the inbox tag that this machine gave it earlier.
-notmuch tag +spam -inbox -unread -- tag:inbox and \
-    '(folder:cbpf/Junk or folder:"gmail/[Gmail]/Spam" or folder:proton/Spam)' and \
-    not folder:cbpf/INBOX and not folder:gmail/INBOX and not folder:proton/INBOX and \
-    not tag:junk-review
+# 4a. Spam moved to Junk/Spam on another machine (or filtered directly by
+# Gmail/Proton/webmail): record in-spam so a later move back to INBOX is
+# recognized as a rescue rather than a pending local spam move.
+SPAM_FOLDERS='(folder:cbpf/Junk or folder:"gmail/[Gmail]/Spam" or folder:proton/Spam)'
+INBOX_FOLDERS='(folder:cbpf/INBOX or folder:gmail/INBOX or folder:proton/INBOX)'
+
+notmuch search --exclude=false --output=messages \
+    "not tag:in-spam and folder:cbpf/Junk and not $INBOX_FOLDERS and not tag:junk-review and not tag:bogo-spam and not tag:bogo-auto" |
+while IFS= read -r id; do
+    file=$(notmuch search --exclude=false --output=files -- "$id" | head -n 1)
+    [ -f "$file" ] || continue
+    if [ "$(notmuch count --exclude=false -- "$id and tag:bogo-ham")" != 0 ]; then
+        bogofilter -Ns < "$file"
+    else
+        bogofilter -s < "$file"
+    fi
+    notmuch tag +bogo-spam -bogo-ham -- "$id"
+done
+
+notmuch tag +spam +in-spam -inbox -unread -- \
+    "not tag:in-spam and $SPAM_FOLDERS and not $INBOX_FOLDERS and not tag:junk-review"
+
+# 4b. Message rescued from Junk/Spam back to INBOX on another machine:
+# clear spam tags before move_spam runs so it is not bounced back, and
+# train bogofilter as ham for CBPF.
+notmuch search --exclude=false --output=messages \
+    "tag:in-spam and $INBOX_FOLDERS and not $SPAM_FOLDERS" |
+while IFS= read -r id; do
+    file=$(notmuch search --exclude=false --output=files -- "$id" | head -n 1)
+    if [ -n "$file" ] && [ -f "$file" ]; then
+        if [ "$(notmuch count --exclude=false -- "$id and tag:cbpf")" != 0 ]; then
+            if [ "$(notmuch count --exclude=false -- "$id and tag:bogo-spam")" != 0 ]; then
+                bogofilter -Sn < "$file"
+            elif [ "$(notmuch count --exclude=false -- "$id and tag:bogo-ham")" = 0 ]; then
+                bogofilter -n < "$file"
+            fi
+            notmuch tag +bogo-ham -bogo-spam -- "$id"
+        elif [ "$(notmuch count --exclude=false -- "$id and tag:bogo-spam")" != 0 ]; then
+            bogofilter -S < "$file"
+            notmuch tag -bogo-spam -- "$id"
+        fi
+    fi
+    notmuch tag -spam -in-spam -bogo-auto +inbox -- "$id"
+done
 
 notmuch tag -new -- tag:new
 #+end_src
