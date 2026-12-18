@@ -96,8 +96,8 @@
   (winum-auto-setup-mode-line nil)
   :config
   ;; Bind in winum-keymap (a minor-mode map) rather than globally, so the keys
-  ;; take precedence over major-mode maps such as vterm-mode-map, which
-  ;; otherwise sends M-<digit> to the terminal.
+  ;; take precedence over major-mode maps such as ghostel-semi-char-mode-map,
+  ;; which otherwise sends M-<digit> to the terminal.
   (dotimes (i 9)
     (let ((n (1+ i)))
       (keymap-set winum-keymap (format "M-%d" n)

@@ -73,22 +73,33 @@
 * Terminal
 
 #+begin_src emacs-lisp
-  (my/use-package vterm
-    :commands (vterm vterm-other-window)
-    :bind (("C-c v" . vterm-other-window)
-           :map vterm-mode-map
-           ("C-q" . vterm-send-next-key))
-    :custom
-    (vterm-max-scrollback 10000)
-    (vterm-kill-buffer-on-exit t))
+  (declare-function ghostel "ghostel" (&optional arg))
+  (declare-function ghostel-project "ghostel-project" (&optional arg))
 
-  (defun my/project-vterm ()
-    (interactive)
-    (let* ((project (project-current t))
-           (default-directory (project-root project))
-           (vterm-buffer-name (format "*vterm %s*" (project-name project))))
-      (vterm-other-window)))
+  ;; `ghostel-max-scrollback' is measured in bytes (default 5 MiB, ~7000 rows),
+  ;; `ghostel-kill-buffer-on-exit' defaults to t, and `C-q' is already bound to
+  ;; `ghostel-send-next-key' in `ghostel-semi-char-mode-map'.
+  (my/use-package ghostel
+    :commands (ghostel))
+
+  (defun my/ghostel-other-window (&optional arg)
+    "Switch to or start a Ghostel terminal in another window.
+  Prefix ARG is forwarded to `ghostel'."
+    (interactive "P")
+    (let ((display-buffer-overriding-action
+           '(nil (inhibit-same-window . t))))
+      (ghostel arg)))
+
+  (defun my/project-ghostel (&optional arg)
+    "Switch to or start a project Ghostel terminal in another window.
+  Prefix ARG is forwarded to `ghostel-project'."
+    (interactive "P")
+    (let ((display-buffer-overriding-action
+           '(nil (inhibit-same-window . t))))
+      (ghostel-project arg)))
+
+  (keymap-global-set "C-c v" #'my/ghostel-other-window)
 
   (with-eval-after-load 'project
-    (keymap-set project-prefix-map "t" #'my/project-vterm))
+    (keymap-set project-prefix-map "t" #'my/project-ghostel))
 #+end_src
