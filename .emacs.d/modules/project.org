@@ -65,6 +65,10 @@
     :config
     (persp-mode 1)
     (persp-turn-on-modestring)
+    ;; Resume the primary terminal workspace while the daemon is alive.
+    (when (daemonp)
+      (load (expand-file-name "modules/persp-terminal.el" user-emacs-directory)
+            nil t))
     (with-eval-after-load 'consult
       (consult-customize consult-source-buffer :hidden t :default nil)
       (add-to-list 'consult-buffer-sources 'persp-consult-source)))
