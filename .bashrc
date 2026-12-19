@@ -202,3 +202,16 @@ toggle-theme() {
         ln -sf "$dark" "$pointer"
     fi
 }
+
+# opencode
+export PATH=/home/ronaldo/.opencode/bin:$PATH
+opencode() {
+    if ! curl -fsS --max-time 1 http://127.0.0.1:8080/health >/dev/null 2>&1; then
+        systemctl --user start llama-server.service 2>/dev/null || true
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            curl -fsS --max-time 1 http://127.0.0.1:8080/health >/dev/null 2>&1 && break
+            sleep 0.5
+        done
+    fi
+    command opencode "$@"
+}
