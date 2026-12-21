@@ -265,9 +265,11 @@ layout {
 spawn-at-startup "ironbar"
 spawn-at-startup "kanshi"
 spawn-at-startup "swayidle" "-w" \
-    "timeout" "600" "swaylock -f" \
+    "timeout" "600" "pgrep -x swaylock >/dev/null || swaylock -f" \
     "timeout" "601" "niri msg action power-off-monitors" \
-    "before-sleep" "swaylock -f"
+    "resume" "niri msg action power-on-monitors" \
+    "before-sleep" "pgrep -x swaylock >/dev/null || swaylock -f" \
+    "after-resume" "niri msg action power-on-monitors"
 
 spawn-at-startup "awww-daemon"
 spawn-sh-at-startup "until awww query >/dev/null 2>&1; do sleep 0.2; done; awww img ~/Pictures/PaleBlueDot-2020.jpg"
