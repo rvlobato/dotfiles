@@ -89,6 +89,8 @@ here.  The agent process inherits the Emacs environment so that it finds
   (agent-shell-preferred-agent-config '(preselect . claude-code))
   ;; Ask whether to resume a previous session or start a new one.
   (agent-shell-session-strategy 'prompt)
+  ;; Machine stays on; avoid logind D-Bus sleep-inhibit errors from remote/daemon sessions.
+  (agent-shell-inhibit-system-sleep nil)
   :config
   (setq agent-shell-anthropic-authentication
         (agent-shell-anthropic-make-authentication :login t))
