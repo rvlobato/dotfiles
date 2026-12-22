@@ -1,0 +1,84 @@
+#!/bin/sh
+# Background mail sync: mbsync -> notmuch new (post-new hook runs bogofilter)
+# -> move spam out of INBOX into each account's Spam folder (training
+# bogofilter on it) -> mbsync again to push the moves -> notmuch new.
+# Same steps as my/notmuch-sync in ~/.emacs.d/modules/tools.org.
+# Serialized with flock so the systemd timer and Emacs F6 never overlap.
+
+set -u
+
+LOCK="${XDG_RUNTIME_DIR:-/tmp}/mail-sync.lock"
+exec 9>"$LOCK"
+if ! flock -w 600 9; then
+    echo "mail-sync: another sync still running after 10 min, giving up" >&2
+    exit 75
+fi
+
+log() { printf '%s mail-sync: %s\n' "$(date '+%F %T')" "$*"; }
+
+# INBOX folder (notmuch folder: query) -> destination maildir
+SPAM_MAP='cbpf/INBOX|cbpf/Junk
+gmail/INBOX|gmail/[Gmail]/Spam
+proton/INBOX|proton/Spam'
+
+MAILDIR="$(notmuch config get database.path)"
+
+# Move spam out of each INBOX. Train manually marked CBPF messages once
+# (tag bogo-spam, so the Emacs H command can undo it with bogofilter -Sn);
+# skip auto-classified messages (tag bogo-auto) to avoid a self-reinforcing
+# feedback loop, and skip Gmail/Proton since they use server-side filters.
+# Only files inside the INBOX are moved: --output=files also lists copies in
+# other folders.
+move_spam() {
+    printf '%s\n' "$SPAM_MAP" | while IFS='|' read -r src dest; do
+        srcdir="$MAILDIR/$src/"
+        dest="$MAILDIR/$dest"
+        notmuch search --exclude=false --output=messages "tag:spam and folder:\"$src\"" |
+        while IFS= read -r id; do
+            files=$(notmuch search --exclude=false --output=files -- "$id" |
+                    while IFS= read -r f; do
+                        case "$f" in "$srcdir"*) [ -f "$f" ] && printf '%s\n' "$f" ;; esac
+                    done)
+            [ -n "$files" ] || continue
+            if [ "$src" = "cbpf/INBOX" ] &&
+               [ "$(notmuch count --exclude=false -- "$id and (tag:bogo-spam or tag:bogo-auto)")" = 0 ]; then
+                if [ "$(notmuch count --exclude=false -- "$id and tag:bogo-ham")" != 0 ]; then
+                    printf '%s\n' "$files" | head -n 1 | xargs -d '\n' cat | bogofilter -Ns
+                else
+                    printf '%s\n' "$files" | head -n 1 | xargs -d '\n' cat | bogofilter -s
+                fi
+                notmuch tag +bogo-spam -bogo-ham -- "$id"
+            fi
+            notmuch tag +in-spam -- "$id"
+            mkdir -p "$dest/cur"
+            printf '%s\n' "$files" | while IFS= read -r f; do
+                base=$(basename "$f" | sed -e 's/,U=[0-9]*//' -e 's/:2,.*$//')
+                mv -f -- "$f" "$dest/cur/$base:2,S"
+                log "spam -> $dest: $base"
+            done
+        done
+    done
+}
+
+status=0
+log "start"
+
+# Fail fast in headless runs if the login keyring is locked and gpg-agent has
+# no cached passphrase, instead of hanging 60s per account in pinentry while
+# holding mail-sync.lock.
+if [ ! -t 0 ] &&
+   ! gpg-connect-agent 'KEYINFO --list' /bye 2>/dev/null | awk '$1=="S" && $7=="1" {found=1} END {exit !found}' &&
+   busctl --user get-property org.freedesktop.secrets \
+       /org/freedesktop/secrets/aliases/default \
+       org.freedesktop.Secret.Collection Locked 2>/dev/null | grep -q 'b true'; then
+    log "login keyring is locked and gpg-agent cache is cold; run unlock-keyring first"
+    exit 75
+fi
+
+mbsync -a || { status=1; log "mbsync (pull) reported errors"; }
+notmuch new --quiet || { status=1; log "notmuch new failed"; }
+move_spam
+mbsync -a || { status=1; log "mbsync (push) reported errors"; }
+notmuch new --quiet || { status=1; log "notmuch new failed"; }
+log "done (status $status)"
+exit $status

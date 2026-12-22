@@ -1,0 +1,11 @@
+[Unit]
+Description=Sync mail (mbsync + notmuch + bogofilter)
+Wants=proton-mail-bridge.service
+After=proton-mail-bridge.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/mail-sync
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min

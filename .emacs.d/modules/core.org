@@ -49,7 +49,9 @@
 
 (setq history-length 250)
 (add-to-list 'exec-path (expand-file-name "~/.cargo/bin"))
-(setenv "PATH" (concat (expand-file-name "~/.cargo/bin") ":" (getenv "PATH")))
+(dolist (dir '("~/.cargo/bin" "~/.local/bin"))
+  (add-to-list 'exec-path (expand-file-name dir))
+  (setenv "PATH" (concat (expand-file-name dir) ":" (getenv "PATH"))))
 #+end_src
 
 * Performance
@@ -75,6 +77,20 @@
   (global-auto-revert-mode 1)
   (save-place-mode 1)
   (add-hook 'before-save-hook 'whitespace-cleanup)
+#+end_src
+
+* GnuPG
+
+Prompt for GnuPG passphrases in the Emacs minibuffer (=loopback= mode)
+instead of invoking an external pinentry program, which fails with
+=Inappropriate ioctl for device= when =pinentry-gnome3= falls back to
+curses inside a non-TTY Emacs subprocess.
+
+#+begin_src emacs-lisp
+(my/use-package epg-config
+  :ensure nil
+  :custom
+  (epg-pinentry-mode 'loopback))
 #+end_src
 
 * TRAMP
